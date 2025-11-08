@@ -1,0 +1,122 @@
+version: '3.8'
+
+services:
+  mongo:
+    image: mongo:7
+    container_name: gaiamind-mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-gaiamind_secret_2025}
+      MONGO_INITDB_DATABASE: gaiamind
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./infra/db/init-mongo.js:/docker-entrypoint-initdb.d/init-mongo.js:ro
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/gaiamind --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gaiamind
+
+  redis:
+    image: redis:7-alpine
+    container_name: gaiamind-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - gaiamind
+
+  ml:
+    build:
+      context: ./apps/ml
+      dockerfile: Dockerfile
+    container_name: gaiamind-ml
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    ports:
+      - "${ML_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - gaiamind
+
+  api:
+    build:
+      context: .
+      dockerfile: ./apps/api/Dockerfile
+    container_name: gaiamind-api
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=8080
+      - MONGO_URI=${MONGO_URI:-mongodb://mongo:27017/gaiamind}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - ML_SERVICE_URL=http://ml:8000
+      - JWT_SECRET=${JWT_SECRET:-gaiamind_jwt_secret_change_in_production}
+      - ANONYMIZATION_SALT=${ANONYMIZATION_SALT:-gaiamind_anon_salt_change_in_production}
+      - DATA_MODE=${DATA_MODE:-mock}
+      - OWM_API_KEY=${OWM_API_KEY:-}
+      - WAQI_API_KEY=${WAQI_API_KEY:-}
+      - ETHICS_LOG_LEVEL=${ETHICS_LOG_LEVEL:-info}
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ml:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/v1/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - gaiamind
+
+  web:
+    build:
+      context: .
+      dockerfile: ./apps/web/Dockerfile
+    container_name: gaiamind-web
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - NEXT_PUBLIC_API_URL=http://localhost:${API_PORT:-8080}
+      - NEXT_PUBLIC_WS_URL=ws://localhost:${API_PORT:-8080}
+      - NEXT_PUBLIC_MAPBOX_TOKEN=${NEXT_PUBLIC_MAPBOX_TOKEN:-}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - gaiamind
+
+volumes:
+  mongo_data:
+  redis_data:
+
+networks:
+  gaiamind:
+    driver: bridge
